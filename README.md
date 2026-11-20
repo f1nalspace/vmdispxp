@@ -75,7 +75,7 @@ The driver runs under Windows XP with the desktop at 1280×768 in 32 bpp; XP acc
 
 ## Pointer and 3D windows (fvm3dx)
 
-The fvm3dx device lays every 3D window's picture over the desktop on the host. To keep menus, windows on top and the pointer visible, the driver keeps a **display page** in the last 64 KiB of the video memory (`shared/fvm3dx_display_page.h` of the fvm3dx project; the miniport maps the whole video memory, and no screen mode reaches the page):
+The fvm3dx device lays every 3D window's picture over the desktop on the host. To keep menus, windows on top and the pointer visible, the driver keeps a **display page** in the last 2 MiB of the video memory (`shared/fvm3dx_display_page.h` of the fvm3dx project; the miniport maps the whole video memory, and no screen mode reaches the page):
 
 - **The visible part of each 3D window.** The ICD announces a window with `ExtEscape(WNDOBJ_SETUP)`; the driver creates a `WNDOBJ` with `EngCreateWnd(WO_RGN_CLIENT)`, and GDI calls back on every change of the window's visible region, also while the application itself draws nothing (a menu runs a modal loop).
 - **The pointer.** On a 32 bpp screen the driver draws the pointer itself, into the frame buffer only, never into the shadow; it is redrawn after every copy of the shadow that touches it. With the shape handed to GDI (`EngSetPointerShape`), XP moves its own pointer and never calls `DrvMovePointer`. **`GCAPS2_ALPHACURSOR` is required:** without it, XP's pointer shadow (on by default) makes GDI draw every pointer in software and the driver hears nothing at all. On 16 bpp GDI keeps the pointer.
