@@ -67,6 +67,11 @@ $(BUILD)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(COMMON_CFLAGS) $(CFLAGS_EXTRA) -c $< -o $@
 
+# Every object depends on every header, the fvm3dx project's shared ones included: the display page's layout is shared with the device, and
+# a change to it has to rebuild the driver along with the device.
+HEADERS = $(wildcard compat/*.h common/*.h display/*.h miniport/*.h) $(wildcard $(FVM3DX_SHARED)/*.h)
+$(MINIPORT_OBJ) $(DISPLAY_OBJ): $(HEADERS)
+
 $(MINIPORT_OUT): $(MINIPORT_OBJ)
 	$(CC) $(COMMON_LDFLAGS) -Wl,--exclude-all-symbols -Wl,--entry,_DriverEntry@8 -o $@ $^ -lvideoprt -lntoskrnl
 
