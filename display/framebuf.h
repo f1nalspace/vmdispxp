@@ -123,8 +123,8 @@ Fvm3dxMovePointer(SURFOBJ *pso, LONG x, LONG y);
 VOID
 Fvm3dxPointerAfterFlush(PPDEV ppdev, const RECTL *Flushed);
 
-/* GDI drew into Drawn, clipped by pco; NULL clips nothing. */
-VOID
+/* GDI drew into Drawn, clipped by pco; NULL clips nothing. Returns how many parts went to the device, one for each 3D window reached. */
+ULONG
 Fvm3dxNoteDrawing(PPDEV ppdev, CLIPOBJ *pco, const RECTL *Drawn);
 
 ULONG

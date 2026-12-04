@@ -850,14 +850,15 @@ Fvm3dxRecordDrawing(volatile Fvm3dxDisplayPage *Page, uint32_t Window, const REC
    Fvm3dxEndWrite(&Drawings->sequence);
 }
 
-/* GDI drew into Drawn, clipped by pco: each announced window it reaches gets the part in its client area. */
-VOID
+/* GDI drew into Drawn, clipped by pco: each announced window it reaches gets the part in its client area. Returns how many parts went out. */
+ULONG
 Fvm3dxNoteDrawing(PPDEV ppdev, CLIPOBJ *pco, const RECTL *Drawn)
 {
    volatile Fvm3dxDisplayPage *Page = DisplayPage;
+   ULONG Reported = 0;
    if (Page == NULL || ppdev != DisplayPageOwner || Drawn == NULL)
    {
-      return;
+      return Reported;
    }
    for (ULONG Index = 0; Index < FVM3DX_DISPLAY_WINDOW_COUNT; Index++)
    {
@@ -879,5 +880,7 @@ Fvm3dxNoteDrawing(PPDEV ppdev, CLIPOBJ *pco, const RECTL *Drawn)
          continue;
       }
       Fvm3dxRecordDrawing(Page, WindowHandles[Index], &Part);
+      Reported++;
    }
+   return Reported;
 }

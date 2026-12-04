@@ -32,10 +32,13 @@
  * so the announcements are counted, and one summary line goes out per SUMMARY_TIMER_INTERVAL timer events. Both kinds
  * of line are capped on their own, so a long session cannot fill the disk and neither kind can starve the other. */
 #define TEXT_LINE_LIMIT          1000
+/* Lines about drawings reported into 3D windows: enough for a few seconds of a game that draws over its picture. */
+#define DRAWING_LINE_LIMIT       3000
 #define SUMMARY_LINE_LIMIT       2000
 #define SUMMARY_TIMER_INTERVAL   50
 
 static ULONG TextLineCount;
+static ULONG DrawingLineCount;
 static ULONG SummaryLineCount;
 static ULONG AnnounceCount;
 static ULONG AnnounceWholeSurfaceCount;
@@ -54,6 +57,16 @@ static BOOL TextLineAllowed(VOID)
       return FALSE;
    }
    TextLineCount++;
+   return TRUE;
+}
+
+static BOOL DrawingLineAllowed(VOID)
+{
+   if (DrawingLineCount >= DRAWING_LINE_LIMIT)
+   {
+      return FALSE;
+   }
+   DrawingLineCount++;
    return TRUE;
 }
 
@@ -252,12 +265,39 @@ IntFlushWholeScreen(PPDEV ppdev)
    IntFlushRectangle(ppdev, &wholeScreen);
 }
 
-/* A drawing of GDI's, clipped by pco: copied over like any change, and reported to the fvm3dx device where it reaches a 3D window. */
-VOID
+/*
+ * A drawing of GDI's, clipped by pco: copied over like any change, and reported to the fvm3dx device where it reaches a 3D window. Never inlined,
+ * so the DEBUGCON build's line names the hook by its return address (objdump -d build-debugcon/qemudisp.dll).
+ */
+__attribute__((noinline)) VOID
 IntFlushDrawing(PPDEV ppdev, CLIPOBJ *pco, const RECTL *pDrawnRectangle)
 {
    IntFlushRectangle(ppdev, pDrawnRectangle);
-   Fvm3dxNoteDrawing(ppdev, pco, pDrawnRectangle);
+   ULONG reportedParts = Fvm3dxNoteDrawing(ppdev, pco, pDrawnRectangle);
+#ifdef QEMU_DEBUGCON
+   if (reportedParts > 0 && DrawingLineAllowed())
+   {
+      const unsigned long noClipObject = 0xFFFFFFFF;
+      unsigned long clipComplexity = (pco != NULL) ? pco->iDComplexity : noClipObject;
+      void *hookReturnAddress = __builtin_return_address(0);
+
+      DbgPortString("qemudisp: drawing into a 3D window from ");
+      DbgPortHex32((unsigned long)(ULONG_PTR)hookReturnAddress);
+      DbgPortString(" rectangle ");
+      DbgPortRectangle(pDrawnRectangle);
+      DbgPortString(" clip ");
+      DbgPortHex32(clipComplexity);
+      if (pco != NULL)
+      {
+         DbgPortString(" bounds ");
+         DbgPortRectangle(&pco->rclBounds);
+      }
+      DbgPortCount(" parts ", reportedParts);
+      DbgPortPutChar('\n');
+   }
+#else
+   (void)reportedParts;
+#endif
 }
 
 /*
