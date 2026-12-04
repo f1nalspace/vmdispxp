@@ -620,6 +620,8 @@ Fvm3dxPublishRegion(WNDOBJ *pwo, volatile Fvm3dxDisplayWindow *Entry)
 
 /* The WNDOBJ of every entry, kept so a window announced again after a mode change can get a new one. */
 static WNDOBJ *WindowObjects[FVM3DX_DISPLAY_WINDOW_COUNT];
+/* The HWND of every entry with a WNDOBJ, for the drawings it gets; kept here, since video memory is slow to read back. */
+static uint32_t WindowHandles[FVM3DX_DISPLAY_WINDOW_COUNT];
 
 /* GDI's WNDOBJ callback. WOC_CHANGED comes without a window and only says that a batch of changes is complete. */
 static VOID APIENTRY
@@ -645,6 +647,7 @@ Fvm3dxWindowChanged(WNDOBJ *pwo, FLONG fl)
    if ((fl & WOC_DELETE) != 0)
    {
       WindowObjects[EntryNumber - 1] = NULL;
+      WindowHandles[EntryNumber - 1] = 0;
       Fvm3dxBeginWrite(&Entry->sequence);
       Entry->window = 0;
       Entry->rectangleCount = 0;
@@ -671,6 +674,7 @@ Fvm3dxForgetWindow(volatile Fvm3dxDisplayPage *Page, uint32_t Window)
       }
       WNDOBJ *pwo = WindowObjects[Index];
       WindowObjects[Index] = NULL;
+      WindowHandles[Index] = 0;
       EngDeleteWnd(pwo);
       Fvm3dxBeginWrite(&Entry->sequence);
       Entry->window = 0;
@@ -735,8 +739,145 @@ Fvm3dxSetUpWindow(SURFOBJ *pso, ULONG cjIn, PVOID pvIn)
    Fvm3dxEndWrite(&Entry->sequence);
    ULONG EntryNumber = FreeEntry + 1;
    WindowObjects[FreeEntry] = pwo;
+   WindowHandles[FreeEntry] = Setup->window;
    WNDOBJ_vSetConsumer(pwo, (PVOID)(ULONG_PTR)EntryNumber);
    Fvm3dxPublishRegion(pwo, Entry);
    DbgPortLineHex("qemudisp: fvm3dx window set up, window ", Setup->window);
    return TRUE;
+}
+
+/*
+ * --- what GDI draws into 3D windows ---
+ *
+ * On real hardware a 3D window has one front buffer, and what GDI draws there after the program's last frame shows until the next one: a game
+ * that clears its Direct3D window and then plays a video into it with GDI. The device lays the window's last frame over the desktop, so the
+ * drawing hooks (accel.c) report every part they draw into an announced window's client area, and the device shows the desktop there until the
+ * window presents again. The pointer the driver draws itself is no drawing of GDI's and is not reported.
+ */
+
+/* Drawings written into the ring; the count in the page, kept here so it is never read back from video memory. */
+static uint32_t DrawingCount;
+
+/* Where two rectangles overlap; FALSE if they do not. */
+static BOOL
+Fvm3dxIntersect(const RECTL *First, const RECTL *Second, RECTL *Overlap)
+{
+   Overlap->left = (First->left > Second->left) ? First->left : Second->left;
+   Overlap->top = (First->top > Second->top) ? First->top : Second->top;
+   Overlap->right = (First->right < Second->right) ? First->right : Second->right;
+   Overlap->bottom = (First->bottom < Second->bottom) ? First->bottom : Second->bottom;
+   BOOL Overlapping = Overlap->right > Overlap->left && Overlap->bottom > Overlap->top;
+   return Overlapping;
+}
+
+static VOID
+Fvm3dxUnion(RECTL *Target, const RECTL *Other)
+{
+   Target->left = (Other->left < Target->left) ? Other->left : Target->left;
+   Target->top = (Other->top < Target->top) ? Other->top : Target->top;
+   Target->right = (Other->right > Target->right) ? Other->right : Target->right;
+   Target->bottom = (Other->bottom > Target->bottom) ? Other->bottom : Target->bottom;
+}
+
+/*
+ * The bounds of what a drawing clipped by pco leaves of Reach; FALSE if it leaves nothing. A complex clip is walked rectangle by rectangle: a
+ * window behind a 3D window draws around it, never into it, though the bounds of its clip may span it.
+ */
+static BOOL
+Fvm3dxClippedBounds(CLIPOBJ *pco, const RECTL *Reach, RECTL *Bounds)
+{
+   if (pco == NULL || pco->iDComplexity == DC_TRIVIAL)
+   {
+      *Bounds = *Reach;
+      return TRUE;
+   }
+   RECTL Candidate;
+   BOOL WithinClip = Fvm3dxIntersect(Reach, &pco->rclBounds, &Candidate);
+   if (!WithinClip)
+   {
+      return FALSE;
+   }
+   if (pco->iDComplexity == DC_RECT)
+   {
+      *Bounds = Candidate;
+      return TRUE;
+   }
+   const BOOL OnlyWithinBounds = FALSE;
+   const ULONG NoLimit = 0;
+   BOOL Found = FALSE;
+   RECTANGLE_BATCH Batch;
+   BOOL More;
+   CLIPOBJ_cEnumStart(pco, OnlyWithinBounds, CT_RECTANGLES, CD_ANY, NoLimit);
+   do
+   {
+      More = CLIPOBJ_bEnum(pco, sizeof(Batch), (ULONG *)&Batch);
+      for (ULONG Index = 0; Index < Batch.Count; Index++)
+      {
+         RECTL Piece;
+         BOOL Inside = Fvm3dxIntersect(&Batch.Rectangles[Index], &Candidate, &Piece);
+         if (!Inside)
+         {
+            continue;
+         }
+         if (Found)
+         {
+            Fvm3dxUnion(Bounds, &Piece);
+         }
+         else
+         {
+            *Bounds = Piece;
+            Found = TRUE;
+         }
+      }
+   } while (More);
+   return Found;
+}
+
+static VOID
+Fvm3dxRecordDrawing(volatile Fvm3dxDisplayPage *Page, uint32_t Window, const RECTL *Part)
+{
+   volatile Fvm3dxDisplayDrawings *Drawings = &Page->drawings;
+   ULONG Slot = DrawingCount % FVM3DX_DISPLAY_DRAWING_COUNT;
+   volatile Fvm3dxDisplayDrawing *Drawing = &Drawings->drawings[Slot];
+   Fvm3dxBeginWrite(&Drawings->sequence);
+   Drawing->window = Window;
+   Drawing->rectangle.left = Part->left;
+   Drawing->rectangle.top = Part->top;
+   Drawing->rectangle.right = Part->right;
+   Drawing->rectangle.bottom = Part->bottom;
+   DrawingCount++;
+   Drawings->count = DrawingCount;
+   Fvm3dxEndWrite(&Drawings->sequence);
+}
+
+/* GDI drew into Drawn, clipped by pco: each announced window it reaches gets the part in its client area. */
+VOID
+Fvm3dxNoteDrawing(PPDEV ppdev, CLIPOBJ *pco, const RECTL *Drawn)
+{
+   volatile Fvm3dxDisplayPage *Page = DisplayPage;
+   if (Page == NULL || ppdev != DisplayPageOwner || Drawn == NULL)
+   {
+      return;
+   }
+   for (ULONG Index = 0; Index < FVM3DX_DISPLAY_WINDOW_COUNT; Index++)
+   {
+      WNDOBJ *pwo = WindowObjects[Index];
+      if (pwo == NULL)
+      {
+         continue;
+      }
+      RECTL Reach;
+      BOOL ReachesClient = Fvm3dxIntersect(Drawn, &pwo->rclClient, &Reach);
+      if (!ReachesClient)
+      {
+         continue;
+      }
+      RECTL Part;
+      BOOL PartLeft = Fvm3dxClippedBounds(pco, &Reach, &Part);
+      if (!PartLeft)
+      {
+         continue;
+      }
+      Fvm3dxRecordDrawing(Page, WindowHandles[Index], &Part);
+   }
 }

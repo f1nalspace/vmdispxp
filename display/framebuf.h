@@ -123,6 +123,10 @@ Fvm3dxMovePointer(SURFOBJ *pso, LONG x, LONG y);
 VOID
 Fvm3dxPointerAfterFlush(PPDEV ppdev, const RECTL *Flushed);
 
+/* GDI drew into Drawn, clipped by pco; NULL clips nothing. */
+VOID
+Fvm3dxNoteDrawing(PPDEV ppdev, CLIPOBJ *pco, const RECTL *Drawn);
+
 ULONG
 Fvm3dxSetUpWindow(SURFOBJ *pso, ULONG cjIn, PVOID pvIn);
 
@@ -145,6 +149,12 @@ VOID
 IntFlushRectangle(
    PPDEV ppdev,
    const RECTL *pDirtyRectangle);
+
+VOID
+IntFlushDrawing(
+   PPDEV ppdev,
+   CLIPOBJ *pco,
+   const RECTL *pDrawnRectangle);
 
 VOID
 IntFlushWholeScreen(

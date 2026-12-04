@@ -252,6 +252,79 @@ IntFlushWholeScreen(PPDEV ppdev)
    IntFlushRectangle(ppdev, &wholeScreen);
 }
 
+/* A drawing of GDI's, clipped by pco: copied over like any change, and reported to the fvm3dx device where it reaches a 3D window. */
+VOID
+IntFlushDrawing(PPDEV ppdev, CLIPOBJ *pco, const RECTL *pDrawnRectangle)
+{
+   IntFlushRectangle(ppdev, pDrawnRectangle);
+   Fvm3dxNoteDrawing(ppdev, pco, pDrawnRectangle);
+}
+
+/*
+ * A raster operation's truth table holds one bit for each combination of its inputs: in a ROP3 the destination is bit 0 of the bit's index,
+ * the source bit 1 and the pattern bit 2, in a ROP2 (MIX) the destination bit 0 and the pen bit 1. An operation ignores an input when the
+ * bits that differ only in it are equal everywhere.
+ */
+#define ROP3_DESTINATION_EVEN_BITS 0x55
+#define ROP3_SOURCE_EVEN_BITS      0x33
+#define ROP3_SOURCE_SHIFT          2
+#define ROP2_DESTINATION_EVEN_BITS 0x5
+#define ROP2_TABLE_MASK            0xF
+#define ROP_BYTE_MASK              0xFF
+#define ROP_BACKGROUND_SHIFT       8
+
+static BOOL
+Rop3IgnoresSourceAndDestination(ULONG rop3)
+{
+   ULONG destinationOneBits = (rop3 >> 1) & ROP3_DESTINATION_EVEN_BITS;
+   ULONG destinationZeroBits = rop3 & ROP3_DESTINATION_EVEN_BITS;
+   ULONG sourceOneBits = (rop3 >> ROP3_SOURCE_SHIFT) & ROP3_SOURCE_EVEN_BITS;
+   ULONG sourceZeroBits = rop3 & ROP3_SOURCE_EVEN_BITS;
+   BOOL ignores = destinationOneBits == destinationZeroBits && sourceOneBits == sourceZeroBits;
+   return ignores;
+}
+
+/* A MIX holds R2_* values from 1 on, whose truth table is the value less one. */
+static BOOL
+Rop2IgnoresDestination(ULONG rop2)
+{
+   ULONG table = (rop2 - 1) & ROP2_TABLE_MASK;
+   ULONG destinationOneBits = (table >> 1) & ROP2_DESTINATION_EVEN_BITS;
+   ULONG destinationZeroBits = table & ROP2_DESTINATION_EVEN_BITS;
+   BOOL ignores = destinationOneBits == destinationZeroBits;
+   return ignores;
+}
+
+/*
+ * A plain fill: no source, no mask, and a result that does not depend on what was there -- how Windows erases a window's background and how a
+ * player paints an overlay's colour key. Neither goes to the fvm3dx device: on real hardware the next frame covers the one, the overlay the other.
+ */
+static BOOL
+BitBltIsPlainFill(SURFOBJ *psoSrc, SURFOBJ *psoMask, ROP4 rop4)
+{
+   if (psoSrc != NULL || psoMask != NULL)
+   {
+      return FALSE;
+   }
+   ULONG foreground = rop4 & ROP_BYTE_MASK;
+   ULONG background = (rop4 >> ROP_BACKGROUND_SHIFT) & ROP_BYTE_MASK;
+   BOOL foregroundFills = Rop3IgnoresSourceAndDestination(foreground);
+   BOOL backgroundFills = Rop3IgnoresSourceAndDestination(background);
+   BOOL fills = foregroundFills && backgroundFills;
+   return fills;
+}
+
+static BOOL
+PaintIsPlainFill(MIX mix)
+{
+   ULONG foreground = mix & ROP_BYTE_MASK;
+   ULONG background = (mix >> ROP_BACKGROUND_SHIFT) & ROP_BYTE_MASK;
+   BOOL foregroundFills = Rop2IgnoresDestination(foreground);
+   BOOL backgroundFills = Rop2IgnoresDestination(background);
+   BOOL fills = foregroundFills && backgroundFills;
+   return fills;
+}
+
 /* The bounding rectangle to copy back. Where the DDI hands one over it is used as it is;
  * where it does not, the clip object bounds it, and without a clip object the operation
  * may touch the whole surface. Over-copying costs write bandwidth, which after the
@@ -429,7 +502,15 @@ DrvBitBlt(
 
    if (drawn && ppdev != NULL && prclTrg != NULL)
    {
-      IntFlushRectangle(ppdev, prclTrg);
+      BOOL plainFill = BitBltIsPlainFill(psoSrc, psoMask, rop4);
+      if (plainFill)
+      {
+         IntFlushRectangle(ppdev, prclTrg);
+      }
+      else
+      {
+         IntFlushDrawing(ppdev, pco, prclTrg);
+      }
    }
    return drawn;
 }
@@ -448,7 +529,7 @@ DrvCopyBits(
 
    if (drawn && ppdev != NULL && prclDest != NULL)
    {
-      IntFlushRectangle(ppdev, prclDest);
+      IntFlushDrawing(ppdev, pco, prclDest);
    }
    return drawn;
 }
@@ -472,7 +553,7 @@ DrvStretchBlt(
 
    if (drawn && ppdev != NULL && prclDest != NULL)
    {
-      IntFlushRectangle(ppdev, prclDest);
+      IntFlushDrawing(ppdev, pco, prclDest);
    }
    return drawn;
 }
@@ -498,7 +579,7 @@ DrvStretchBltROP(
 
    if (drawn && ppdev != NULL && prclDest != NULL)
    {
-      IntFlushRectangle(ppdev, prclDest);
+      IntFlushDrawing(ppdev, pco, prclDest);
    }
    return drawn;
 }
@@ -526,7 +607,7 @@ DrvPlgBlt(
        * pptfx. The clip object is what GDI guarantees it stayed inside. */
       RECTL dirtyBounds;
       BoundsFromClipObject(ppdev, pco, &dirtyBounds);
-      IntFlushRectangle(ppdev, &dirtyBounds);
+      IntFlushDrawing(ppdev, pco, &dirtyBounds);
    }
    return drawn;
 }
@@ -591,7 +672,7 @@ DrvTextOut(
          DbgPortPutChar('\n');
       }
 #endif
-      IntFlushRectangle(ppdev, &dirtyBounds);
+      IntFlushDrawing(ppdev, pco, &dirtyBounds);
    }
    return drawn;
 }
@@ -611,7 +692,15 @@ DrvPaint(
    {
       RECTL dirtyBounds;
       BoundsFromClipObject(ppdev, pco, &dirtyBounds);
-      IntFlushRectangle(ppdev, &dirtyBounds);
+      BOOL plainFill = PaintIsPlainFill(mix);
+      if (plainFill)
+      {
+         IntFlushRectangle(ppdev, &dirtyBounds);
+      }
+      else
+      {
+         IntFlushDrawing(ppdev, pco, &dirtyBounds);
+      }
    }
    return drawn;
 }
@@ -633,7 +722,7 @@ DrvLineTo(
 
    if (drawn && ppdev != NULL && prclBounds != NULL)
    {
-      IntFlushRectangle(ppdev, prclBounds);
+      IntFlushDrawing(ppdev, pco, prclBounds);
    }
    return drawn;
 }
@@ -656,7 +745,7 @@ DrvStrokePath(
    {
       RECTL dirtyBounds;
       BoundsFromClipObject(ppdev, pco, &dirtyBounds);
-      IntFlushRectangle(ppdev, &dirtyBounds);
+      IntFlushDrawing(ppdev, pco, &dirtyBounds);
    }
    return drawn;
 }
@@ -678,7 +767,7 @@ DrvFillPath(
    {
       RECTL dirtyBounds;
       BoundsFromClipObject(ppdev, pco, &dirtyBounds);
-      IntFlushRectangle(ppdev, &dirtyBounds);
+      IntFlushDrawing(ppdev, pco, &dirtyBounds);
    }
    return drawn;
 }
@@ -703,7 +792,7 @@ DrvStrokeAndFillPath(
    {
       RECTL dirtyBounds;
       BoundsFromClipObject(ppdev, pco, &dirtyBounds);
-      IntFlushRectangle(ppdev, &dirtyBounds);
+      IntFlushDrawing(ppdev, pco, &dirtyBounds);
    }
    return drawn;
 }
@@ -724,7 +813,7 @@ DrvTransparentBlt(
 
    if (drawn && ppdev != NULL && prclDst != NULL)
    {
-      IntFlushRectangle(ppdev, prclDst);
+      IntFlushDrawing(ppdev, pco, prclDst);
    }
    return drawn;
 }
@@ -744,7 +833,7 @@ DrvAlphaBlend(
 
    if (drawn && ppdev != NULL && prclDest != NULL)
    {
-      IntFlushRectangle(ppdev, prclDest);
+      IntFlushDrawing(ppdev, pco, prclDest);
    }
    return drawn;
 }
@@ -767,7 +856,7 @@ DrvGradientFill(
 
    if (drawn && ppdev != NULL && prclExtents != NULL)
    {
-      IntFlushRectangle(ppdev, prclExtents);
+      IntFlushDrawing(ppdev, pco, prclExtents);
    }
    return drawn;
 }
