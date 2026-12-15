@@ -71,6 +71,8 @@ The driver runs under Windows XP with the desktop at 1280×768 in 32 bpp; XP acc
 
 **16 and 32 bpp are offered.** 8 bpp is missing and would need palette handling in the miniport. The resolution list is cut short by the monitor EDID rather than by the driver.
 
+**The video memory Windows is told of is not the VGA's.** The miniport writes 1024 MB as `HardwareInformation.MemorySize`, which programs read through WMI as `AdapterRAM` of `Win32_VideoController`; with the VGA's own 64 MB Quake 4 took its lowest quality and shrank its textures. The REG_DWORD `Fvm3dx.ReportedMemoryMegabytes` (megabytes) in the adapter's device key overrides it — fvm3dx Settings writes it —, at most 2047 MB, which programs still read as a positive number, and never less than the VGA has. It is read when Windows starts. Modes and the display page still use only the VGA's real memory (`shared/fvm3dx_display_memory.h` of the fvm3dx project).
+
 **Tried and rejected: the pixel format DDI in the display driver.** With `DrvDescribePixelFormat` and `DrvSetPixelFormat` present, `opengl32.dll` stops asking for the ICD escape altogether and OpenGL fails outright instead of falling back to software. The code stays in `display/pixelformat.c` behind `make PIXELFORMATS=1`.
 
 ## Pointer and 3D windows (fvm3dx)

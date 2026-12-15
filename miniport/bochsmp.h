@@ -16,6 +16,7 @@
 #include <section_attribs.h>
 #include "dbgport.h"
 #include "fvm3dx_display_page.h"
+#include "fvm3dx_display_memory.h"
 
 #define VBE_EDID_SIZE                        0x80
 

@@ -200,6 +200,60 @@ BochsReadRefreshRates(
     DbgPortLineHex("qemump: refresh rates ", DeviceExtension->RefreshRateCount);
 }
 
+/* fvm3dx: VBE_DISPI_INDEX_VIDEO_MEMORY_64K counts blocks of 64 KB. */
+#define BOCHS_64K_BLOCKS_PER_MEGABYTE 16
+#define BOCHS_BYTES_PER_MEGABYTE (1024 * 1024)
+
+/* fvm3dx: takes the REG_DWORD fvm3dx Settings wrote; any other type leaves the default. */
+CODE_SEG("PAGE")
+static VP_STATUS NTAPI
+BochsReadReportedMemory(
+    _In_ PVOID HwDeviceExtension,
+    _In_ PVOID Context,
+    _In_ PWSTR ValueName,
+    _In_ PVOID ValueData,
+    _In_ ULONG ValueLength)
+{
+    PULONG Megabytes = (PULONG)Context;
+
+    UNREFERENCED_PARAMETER(HwDeviceExtension);
+    UNREFERENCED_PARAMETER(ValueName);
+    if (ValueLength != sizeof(ULONG))
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
+    *Megabytes = *(PULONG)ValueData;
+    return NO_ERROR;
+}
+
+/* fvm3dx: the video memory Windows is told of, in bytes (shared/fvm3dx_display_memory.h): the value of fvm3dx Settings or the default,
+ * at most what programs still read as a positive number, and never less than the VGA really has. */
+CODE_SEG("PAGE")
+static ULONG
+BochsReportedMemorySize(
+    _In_ PBOCHS_DEVICE_EXTENSION DeviceExtension)
+{
+    ULONG Megabytes = FVM3DX_REPORTED_MEMORY_DEFAULT_MEGABYTES;
+    ULONG VramMegabytes = DeviceExtension->VramSize64K / BOCHS_64K_BLOCKS_PER_MEGABYTE;
+    VP_STATUS Status;
+
+    Status = VideoPortGetRegistryParameters(DeviceExtension, L"" FVM3DX_REPORTED_MEMORY_VALUE_NAME, FALSE, BochsReadReportedMemory, &Megabytes);
+    if (Status != NO_ERROR)
+    {
+        Megabytes = FVM3DX_REPORTED_MEMORY_DEFAULT_MEGABYTES;
+    }
+    if (Megabytes > FVM3DX_REPORTED_MEMORY_MAXIMUM_MEGABYTES)
+    {
+        Megabytes = FVM3DX_REPORTED_MEMORY_MAXIMUM_MEGABYTES;
+    }
+    if (Megabytes < VramMegabytes)
+    {
+        Megabytes = VramMegabytes;
+    }
+    DbgPortLineHex("qemump: video memory reported to Windows, MB ", Megabytes);
+    return Megabytes * BOCHS_BYTES_PER_MEGABYTE;
+}
+
 CODE_SEG("PAGE")
 static BOOLEAN
 BochsGetControllerInfo(
@@ -272,7 +326,8 @@ BochsGetControllerInfo(
     ChipType[3] = HEX(Version & 0xf);
     ChipType[4] = UNICODE_NULL;
     VideoPortSetRegistryParameters(DeviceExtension, L"HardwareInformation.ChipType", ChipType, sizeof(ChipType));
-    SizeInBytes = DeviceExtension->VramSize64K * 64 * 1024;
+    /* fvm3dx: what programs see as AdapterRAM, not the VGA's own memory */
+    SizeInBytes = BochsReportedMemorySize(DeviceExtension);
     VideoPortSetRegistryParameters(DeviceExtension, L"HardwareInformation.MemorySize", &SizeInBytes, sizeof(SizeInBytes));
     return TRUE;
 }
