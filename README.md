@@ -43,7 +43,7 @@ Only the **i686 MinGW cross toolchain** is needed — no DDK, no Open Watcom. Th
 
 `qemump.sys` must import `ntoskrnl.exe` and `videoprt.sys`, `qemudisp.dll` **only** `win32k.sys`, both with subsystem 1 (NT native).
 
-The display driver includes `fvm3dx_display_page.h` from the fvm3dx project this repository sits in (`FVM3DX_SHARED`, default `../shared`).
+The display driver includes `fvm3dx_display_page.h` from the fvm3dx project this repository sits in (`FVM3DX_SHARED`, default `../../../shared`, as it sits in `guest/drivers/`).
 
 ## The OpenGL ICD
 

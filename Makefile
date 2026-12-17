@@ -23,8 +23,8 @@ ifeq ($(DEBUGCON),1)
 DEBUGCON_FLAGS = -DQEMU_DEBUGCON
 endif
 
-# The layout of the display page the driver shares with the fvm3dx device; this repository sits inside the fvm3dx project.
-FVM3DX_SHARED ?= ../shared
+# The layout of the display page the driver shares with the fvm3dx device; this repository sits inside the fvm3dx project, in guest/drivers/.
+FVM3DX_SHARED ?= ../../../shared
 
 MINIPORT_NAME ?= qemump
 DISPLAY_NAME  ?= qemudisp
