@@ -752,7 +752,8 @@ Fvm3dxSetUpWindow(SURFOBJ *pso, ULONG cjIn, PVOID pvIn)
  * On real hardware a 3D window has one front buffer, and what GDI draws there after the program's last frame shows until the next one: a game
  * that clears its Direct3D window and then plays a video into it with GDI. The device lays the window's last frame over the desktop, so the
  * drawing hooks (accel.c) report every part they draw into an announced window's client area, and the device shows the desktop there until the
- * window presents again. The pointer the driver draws itself is no drawing of GDI's and is not reported.
+ * window presents again. The pointer the driver draws itself is no drawing of GDI's and is not reported, nor is a copy within the screen, with
+ * which Windows moves a window.
  */
 
 /* Drawings written into the ring; the count in the page, kept here so it is never read back from video memory. */
@@ -834,13 +835,15 @@ Fvm3dxClippedBounds(CLIPOBJ *pco, const RECTL *Reach, RECTL *Bounds)
 }
 
 static VOID
-Fvm3dxRecordDrawing(volatile Fvm3dxDisplayPage *Page, uint32_t Window, const RECTL *Part)
+Fvm3dxRecordDrawing(volatile Fvm3dxDisplayPage *Page, uint32_t Window, const RECTL *Client, const RECTL *Part)
 {
    volatile Fvm3dxDisplayDrawings *Drawings = &Page->drawings;
    ULONG Slot = DrawingCount % FVM3DX_DISPLAY_DRAWING_COUNT;
    volatile Fvm3dxDisplayDrawing *Drawing = &Drawings->drawings[Slot];
    Fvm3dxBeginWrite(&Drawings->sequence);
    Drawing->window = Window;
+   Drawing->clientLeft = Client->left;
+   Drawing->clientTop = Client->top;
    Drawing->rectangle.left = Part->left;
    Drawing->rectangle.top = Part->top;
    Drawing->rectangle.right = Part->right;
@@ -879,7 +882,7 @@ Fvm3dxNoteDrawing(PPDEV ppdev, CLIPOBJ *pco, const RECTL *Drawn)
       {
          continue;
       }
-      Fvm3dxRecordDrawing(Page, WindowHandles[Index], &Part);
+      Fvm3dxRecordDrawing(Page, WindowHandles[Index], &pwo->rclClient, &Part);
       Reported++;
    }
    return Reported;

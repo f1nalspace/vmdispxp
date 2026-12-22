@@ -354,6 +354,21 @@ BitBltIsPlainFill(SURFOBJ *psoSrc, SURFOBJ *psoMask, ROP4 rop4)
    return fills;
 }
 
+/* SRCCOPY as a ROP4, the same for foreground and background. */
+#define ROP4_SOURCE_COPY 0xCCCC
+
+/*
+ * A plain copy from the screen to the screen is how Windows moves a window's content. Under a 3D window the frame buffer holds what lay there
+ * before the window, not its picture, so the copy is no drawing for the fvm3dx device.
+ */
+static BOOL
+BitBltIsScreenCopy(SURFOBJ *psoSrc, SURFOBJ *psoMask, ROP4 rop4)
+{
+   PPDEV sourceDevice = ScreenDeviceForSurface(psoSrc);
+   BOOL copies = sourceDevice != NULL && psoMask == NULL && rop4 == ROP4_SOURCE_COPY;
+   return copies;
+}
+
 static BOOL
 PaintIsPlainFill(MIX mix)
 {
@@ -543,7 +558,8 @@ DrvBitBlt(
    if (drawn && ppdev != NULL && prclTrg != NULL)
    {
       BOOL plainFill = BitBltIsPlainFill(psoSrc, psoMask, rop4);
-      if (plainFill)
+      BOOL screenCopy = BitBltIsScreenCopy(psoSrc, psoMask, rop4);
+      if (plainFill || screenCopy)
       {
          IntFlushRectangle(ppdev, prclTrg);
       }
@@ -569,7 +585,15 @@ DrvCopyBits(
 
    if (drawn && ppdev != NULL && prclDest != NULL)
    {
-      IntFlushDrawing(ppdev, pco, prclDest);
+      BOOL screenCopy = BitBltIsScreenCopy(psoSrc, NULL, ROP4_SOURCE_COPY);
+      if (screenCopy)
+      {
+         IntFlushRectangle(ppdev, prclDest);
+      }
+      else
+      {
+         IntFlushDrawing(ppdev, pco, prclDest);
+      }
    }
    return drawn;
 }
